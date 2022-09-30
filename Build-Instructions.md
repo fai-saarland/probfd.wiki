@@ -1,0 +1,1 @@
+Building ProbFD works exactly like building Fast Downward. The Fast Downward build instructions can be found [here](https://www.fast-downward.org/ObtainingAndRunningFastDownward#Compiling_the_planner).
