@@ -1,15 +1,37 @@
+## Input Language
+The input language of the planner is PPDDL. Depending on the requirements used by the domain file, the planner assumes a different type of probabilistic planning problem:
+
+* If the `:rewards:` requirement is used, it is assumed that the objective is to maximize or minimize a reward. The fluent `reward` is used to specify the rewards. In this setting, it is assumed that the agent may terminate at any time, keeping his current reward. Additionally, a bonus reward can be specified for termination in goal states.
+* Otherwise, it is assumed that the problem is a stochastic shortest- or stochastic longest-path problem. The fluent total-cost is used to specify the costs. In this setting, the agent may only terminate in goal states, at no additional cost.
+
+The direction of the optimization can be specified using <code>(:metric _direction_ _objective-fluent_)</code>,
+where *direction* is either `maximize` or `minimize` and *objective-fluent* is the respective objective fluent, i.e., `reward` or `total-cost`.
+
+To specify an operator reward / cost, the PPDDL effects <code>(increase (_objective-fluent_) _integer-value_)</code> and
+<code>(decrease (_objective-fluent_) _integer-value_)</code>
+are used. They can also be used within probabilistic effects. If the problem is reward-based, the bonus reward for terminating in the goal can
+be specified via
+<code>(:goal-reward _integer-value_)</code>.
+
 ## Calling the Planner
-Calling the planner with a specific search configuration is mostly analogous to how it is done for Fast Downward (see the documentation for Fast Downward's [option syntax](https://www.fast-downward.org/OptionSyntax) and [usage examples](https://www.fast-downward.org/PlannerUsage#Examples)). As an additional parameter to the search component, `--property [expcost | maxprob]` must be set in order to communicate the analysis objective to the planner. While for `expcost` the expected cost-to-goal for the initial state is optimized, `maxprob` instead targets maximization of the probability to reach the goal and ignores the action costs specified in the input file. An example call could look like this:
+Calling the planner with a specific search configuration is mostly analogous to how it is done for Fast Downward (see the documentation for Fast Downward's [option syntax](https://www.fast-downward.org/OptionSyntax) and [usage examples](https://www.fast-downward.org/PlannerUsage#Examples)). An example call could look like this:
 ```
-./fast-downward my_fav_domain.pddl --search --property expcost "ilao()"
+./fast-downward my_fav_domain.pddl --search "ilao()"
 ```
 
-## Planning Model
-Internally, ProbFD uniformly represents every planning problem as a stochastic shortest-path problem (SSP) with rewards, a tuple $\langle S, A, T, R, G \rangle$. $S$ is a set of states, $A$ is the set of actions, $T : S \times A \times S \to [0, 1]$ is the transition function where $\sum_{t \in S} T(s, a, t) \in \lbrace 0, 1 \rbrace$ for all $\langle s, a \rangle \in S \times A$, $R : S \times A \to \mathbb{R}$ is a state-dependent action reward function and $G \subseteq S$ is a set of goal states.
+Aliases can be added to the file `misc/aliases.py` to make the invocation easier for long search configurations:
+```
+./fast-downward --alias my_alias my_fav_domain.pddl
+```
 
-All solver engines either solve an SSP for (i) a single initial state $I \in S$ or (ii) for the entire state space. For variant (i), the supporting search engines try to compute an optimal partial policy $\pi : S \rightharpoonup A$ that is closed for $I$, i.e. $\pi$ reaches the goal with certainty while maximizing the expected accumulated reward when executed from $I$. Solvers of this type are usually heuristic search algorithms that avoid traversing unneccessary parts of the state space through use of an objective value estimator. On the other hand, engines supporting (ii) are able to compute a complete solution for the entire (reachable) state space, i.e. a full policy $\pi : S \to A$ such that $\pi$ is optimal for every state. In general, these engines need to construct the entire reachable state space to do so and should therefore only be used for smaller subproblems like they for example appear in the construction of heuristics for the engines of type (i). 
+## State Space Model
+Internally, ProbFD uniformly represents every planning problem as a stochastic shortest-path problem (SSP) with termination costs. Formally, this is a tuple $\langle S, A, T, C, C_\dagger, I \rangle$, where
 
-## Engine Interfaces
-To communicate the SSP to the search engines, four basic engine interface classes exist. The `StateIDMap` provides a way to cast between the actual representation of a state as a data structure and lightweight integer IDs. Similarly, `ActionIDMap` does the same job for actions. The transitions of an SSP are specified by a `TransitionGenerator`, which provides an interface method to both generate the applicable actions for a state and the resulting successor distribution for a given state-action pair. Lastly, the `RewardFunction` specifies the reward received when applying an action in a specific state. Addtionally, this interface is responsible for identifying the goal states and can provide an optional dead-end penalty $R_{penalty}(s)$ for non-goal states $s \notin G$ (i.e. the reward of an artificial action $\textrm{give-up}$ that leads to the goal immediately from $s$) and an optional success reward $R_{success}(s)$ received in a goal state $s \in G$. The values $R_{penalty}(s) = -\infty$ and $R_{success}(s) = 0$ are treated as absence of these optional rewards. These additional reward types are useful for problems which naturally contain unavoidable dead-ends. In particular, setting the dead-end penalty to zero and the success reward to one yields an instance of MaxProb. In general, all of these interfaces are parameterized by the type of the state and action data structures by use of a template parameter.
+* $S$ is a set of states,
+* $A$ is the set of actions,
+* $T : S \times A \times D(S)$ is the probabilistic transition function where $D(S)$ is the set of probability distributions over $S$,
+* $C : A \to \mathbb{R}$ is an action cost function,
+* $C_\dagger : S \to \mathbb{R} \cup \{ \infty \}$ is a state termination cost function and
+* $I \in S$ is the initial state.
 
-While these four core interfaces are expected as input by all search algorithms, there are other search interfaces that may be required or optionally passed depending on the used solver engine. Most of the algorithms also accept a heuristic as input modelled by the `StateEvaluator` interface. A heuristic provides an estimate for the optimal objective value (i.e. the optimal expected reward-to-goal) of an input state and may optionally mark a state as safely prunable. Note that this interface is used for any type of heuristic, and does not promise any guarantee about the represented function. However, heuristic search algorithms generally make the assumption that the provided heuristic is at least admissible, i.e. provides an upper bound for the actual optimal expected reward-to-goal of a state, and will otherwise not converge against an optimal solution. Topological value iteration on the other hand may function using non-admissible heuristics as an initialization hint, provided that every improper policy accumulates negative infinite reward. Please refer to the documentation of the search engines if in doubt.
+The objective is to find a proper policy for $I$, i.e., a policy $\pi$ that terminates with certainty, with minimal expected cost by virtue of $C$ and $C_\dagger$. Reward-based problems are translated into this form by first negating all rewards and treating them as costs. The termination cost of a non-goal state is the negated goal reward and the termination cost of a goal state is always zero. For cost-based problems, the termination cost is $\infty$ for non-goal states and $0$ for goal states.
